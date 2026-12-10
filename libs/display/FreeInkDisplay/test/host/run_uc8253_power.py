@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 #define HIGH 1
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
-inline unsigned long millis() { static unsigned long t; return ++t; }
+inline unsigned long g_testMillis = 0;
+inline unsigned long millis() { return ++g_testMillis; }
 inline void delay(unsigned long) {}
 inline int digitalRead(int) { return 0; }
 ''')
@@ -46,8 +47,8 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
-  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0, partialIns=0, partialOuts=0;
-  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; if(c == 0x91) ++partialIns; if(c == 0x92) ++partialOuts; }
+  unsigned powerOns=0, powerOffs=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0, partialIns=0, partialOuts=0;
+  void cmd(uint8_t c) { command=c; if(c == 2) ++powerOffs; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; if(c == 0x91) ++partialIns; if(c == 0x92) ++partialOuts; }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
@@ -146,6 +147,34 @@ int main() {
  assert(bus.oldPlane.empty() && bus.newPlane.empty());
  d.begin(bus);
  assert(bus.oldPlane.size() == fb.size() && bus.newPlane.size() == fb.size());
+ // Idle HV power-off: no-op before 4000 ms, powers off rails after 4000 ms,
+ // and resumes with FAST (not Half) and async gray base cleanly.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(!d.needsControllerIdle());
+ const auto pofBefore = bus.powerOffs, ponBefore = bus.powerOns;
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore);
+ g_testMillis += 4000;
+ assert(d.needsControllerIdle());
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore + 1 && !d.needsControllerIdle());
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.powerOns == ponBefore + 1);
+ const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
+ assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
+ g_testMillis += 4000;
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore + 2);
+ assert(d.displayGrayscaleBaseStart(bus, fb.data(), freeink::RefreshMode::Fast, false));
+ assert(bus.powerOns == ponBefore + 2);
+ // Must not power off while an async base pass is in flight.
+ g_testMillis += 4000;
+ assert(!d.needsControllerIdle());
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore + 2);
+ d.displayFinish(bus, fb.data());
  std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
 }
 """)

@@ -91,13 +91,16 @@ void Uc8253X3Driver::triggerRefresh(EpdBus &bus, bool turnOff,
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(" X3_PON");
     _isScreenOn = true;
+    _idlePoweredOff = false;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(label);
+  _lastRefreshMs = millis();
   if (turnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3_POF");
     _isScreenOn = false;
+    _idlePoweredOff = false;
   }
 }
 
@@ -158,6 +161,8 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   }
 
   _isScreenOn = false;
+  _idlePoweredOff = false;
+  _lastRefreshMs = 0;
 }
 
 void Uc8253X3Driver::begin(EpdBus& bus) {
@@ -174,6 +179,8 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _pendingGrayBase = false;
   _pendingGrayBaseBusySeen = false;
   _pendingPartialOut = false;
+  _idlePoweredOff = false;
+  _lastRefreshMs = 0;
   initController(bus);
   _skipInitPlaneFill = false;
 }
@@ -189,7 +196,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     _redRamSynced = false;
     _inGrayscaleMode = false;
   }
-  if (!_isScreenOn && !turnOff) {
+  if (!_isScreenOn && !_idlePoweredOff && !turnOff) {
     mode = RefreshMode::Half;  // wake transition gets a stronger waveform
   }
   if (_inGrayscaleMode) {
@@ -236,13 +243,16 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(" X3_PON");
     _isScreenOn = true;
+    _idlePoweredOff = false;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" X3_DRF");
+  _lastRefreshMs = millis();
   if (turnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3_POF");
     _isScreenOn = false;
+    _idlePoweredOff = false;
   }
 
   if (!fastMode) delay(200);
@@ -368,6 +378,7 @@ bool Uc8253X3Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, R
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(" X3_PON");
     _isScreenOn = true;
+    _idlePoweredOff = false;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   const int8_t busyPin = bus.pins().busy;
@@ -399,6 +410,7 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   if (needsPartialOut) {
     bus.cmd(CMD_PARTIAL_OUT);
   }
+  _lastRefreshMs = millis();
 }
 
 void Uc8253X3Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
@@ -465,6 +477,7 @@ bool Uc8253X3Driver::preconditionGrayscaleStart(EpdBus& bus, uint16_t x, uint16_
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(" X3_PON");
     _isScreenOn = true;
+    _idlePoweredOff = false;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   const int8_t busyPin = bus.pins().busy;
@@ -643,6 +656,20 @@ void Uc8253X3Driver::skipInitialResync() {
   _redRamSynced = true;
 }
 
+bool Uc8253X3Driver::needsControllerIdle() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 4000;
+  return _isScreenOn && !_pendingGrayBase && !_directGrayPass && !_grayState.lsbValid &&
+         millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
+}
+
+void Uc8253X3Driver::controllerIdle(EpdBus& bus) {
+  if (!needsControllerIdle()) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" X3_IDLE_POF");
+  _isScreenOn = false;
+  _idlePoweredOff = true;
+}
+
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _grayState = {};
   _absoluteInput = false;
@@ -650,6 +677,7 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _pendingGrayBase = false;
   _pendingGrayBaseBusySeen = false;
   _pendingPartialOut = false;
+  _idlePoweredOff = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");
