@@ -657,7 +657,7 @@ void Uc8253X3Driver::skipInitialResync() {
 }
 
 bool Uc8253X3Driver::needsControllerIdle() const {
-  constexpr unsigned long IDLE_POWER_OFF_MS = 4000;
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
   return _isScreenOn && !_pendingGrayBase && !_directGrayPass && !_grayState.lsbValid &&
          millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
 }

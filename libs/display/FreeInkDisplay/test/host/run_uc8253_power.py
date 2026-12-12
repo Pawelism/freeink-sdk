@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
 inline unsigned long g_testMillis = 0;
-inline unsigned long millis() { return ++g_testMillis; }
+inline bool advanceClock = true;
+inline unsigned long millis() { return advanceClock ? ++g_testMillis : g_testMillis; }
 inline void delay(unsigned long) {}
 inline int digitalRead(int) { return 0; }
 ''')
@@ -147,24 +148,34 @@ int main() {
  assert(bus.oldPlane.empty() && bus.newPlane.empty());
  d.begin(bus);
  assert(bus.oldPlane.size() == fb.size() && bus.newPlane.size() == fb.size());
- // Idle HV power-off: no-op before 4000 ms, powers off rails after 4000 ms,
- // and resumes with FAST (not Half) and async gray base cleanly.
+ // Freeze the clock for exact boundaries. A rapid turn restarts the timer,
+ // even when the new deadline crosses unsigned millis() rollover.
+ advanceClock = false;
+ g_testMillis = ~0UL - 2500;
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
  assert(!d.needsControllerIdle());
  const auto pofBefore = bus.powerOffs, ponBefore = bus.powerOns;
+ g_testMillis += 1999;
  d.controllerIdle(bus);
  assert(bus.powerOffs == pofBefore);
- g_testMillis += 4000;
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ g_testMillis += 1999;
+ assert(!d.needsControllerIdle());
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore);
+ ++g_testMillis;
  assert(d.needsControllerIdle());
  d.controllerIdle(bus);
+ d.controllerIdle(bus);
  assert(bus.powerOffs == pofBefore + 1 && !d.needsControllerIdle());
+ advanceClock = true;
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
  assert(bus.powerOns == ponBefore + 1);
  const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
  assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
- g_testMillis += 4000;
+ g_testMillis += 2000;
  d.controllerIdle(bus);
  assert(bus.powerOffs == pofBefore + 2);
  assert(d.displayGrayscaleBaseStart(bus, fb.data(), freeink::RefreshMode::Fast, false));
@@ -175,6 +186,11 @@ int main() {
  d.controllerIdle(bus);
  assert(bus.powerOffs == pofBefore + 2);
  d.displayFinish(bus, fb.data());
+ assert(!d.needsControllerIdle());
+ d.copyGrayscaleLsb(bus, fb.data());
+ g_testMillis += 2000;
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore + 2);
  std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
 }
 """)
