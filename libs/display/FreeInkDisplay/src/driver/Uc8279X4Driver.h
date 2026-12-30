@@ -180,6 +180,10 @@ class Uc8279X4Driver : public PanelDriver {
   unsigned long _lastRefreshMs = 0;
   bool _needFullClear = true;
   bool _oldPlaneValid = false;
+  // Set by restoreVisibleFrame() on a cold controller so the first wake
+  // refresh runs one differential OTP DU (REG=0) to prime OTP voltages/PLL
+  // before external-LUT text AA or custom turn tables execute.
+  bool _needOtpPrime = false;
   // Set when cleanup skipped restoring the shown text-AA page into RAM.
   bool _textAaRestoreOwed = false;
 

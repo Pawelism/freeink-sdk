@@ -219,6 +219,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
   _isScreenOn = false;
   _vcomDefault = false;
   _lastRefreshMs = 0;
+  _needOtpPrime = false;
   _grayRefreshedOnce = false;
   _bwPlanesSynced = false;
   _textAaRestoreOwed = false;
@@ -393,7 +394,7 @@ void Uc8179Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
   // discharge the AA residue left by the preceding page.
   // Explicit Full/Half requests must remain real B/W clearing activations.
   // Only Fast may be replaced by the differential stock AA transition.
-  if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear) {
+  if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear || _needOtpPrime) {
     display(bus, fb, nullptr, fallback, turnOff);
     return;
   }
@@ -407,7 +408,7 @@ bool Uc8179Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, Ref
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
-  if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear)
+  if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear || _needOtpPrime)
     return displayStart(bus, fb, nullptr, fallback, turnOff);
   _pendingGrayPre = transitionGrayscaleBaseStart(bus, fb);
   _pendingGrayBase = true;
@@ -546,7 +547,10 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast, bool window) {
   bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // fast 0x5A (frame lever) / full 0x1E
   // Stock's reader page turn runs its transition tables with a no-drive table
   // for held black pixels (firmware 26120902, 0x3c47d3c3), not the OTP DU.
-  const bool turnTables = fast && (_readerRefresh || window) && _s3Stock;
+  // After restoreVisibleFrame(), run one REG=0 OTP DU first so the cold
+  // controller latches OTP drive voltages/PLL before external LUTs execute.
+  const bool turnTables = fast && (_readerRefresh || window) && _s3Stock && !_needOtpPrime;
+  if (!turnTables) _needOtpPrime = false;
   bus.cmd(CMD_PANEL_SETTING);
   // REG set runs the uploaded tables, REG cleared the OTP waveform.
   bus.data(turnTables ? _cfg.psr0 : static_cast<uint8_t>(_cfg.psr0 & 0xDF));
@@ -624,6 +628,7 @@ void Uc8179Driver::requestResync(uint8_t settlePasses) {
   _directGrayPlanes = 0;
   (void)settlePasses;
   _needFullClear = true;  // next refresh does a full flash to clear ghosting
+  _needOtpPrime = false;
 }
 
 void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
@@ -640,32 +645,27 @@ bool Uc8179Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
   _textAaRestoreOwed = false;
-  // Power on before priming temperature/plane state so the initial PON MTP
-  // reload has already completed before any wake refresh runs.
+  // Power on before seeding controller planes so the initial PON MTP reload
+  // has already completed before the first wake refresh runs.
   powerOn(bus, " 8179_restore_PON");
-  bus.cmd(CMD_CCSET);
-  bus.data(_cfg.ccset);
-  bus.cmd(CMD_TSSET);
-  bus.data(_cfg.tssetFast);
   streamPlane(bus, CMD_DTM1, fb);
   streamPlane(bus, CMD_DTM2, fb);
   _oldPlaneValid = true;
   _bwPlanesSynced = true;
   _needFullClear = false;
+  _needOtpPrime = true;
   _redriveAfterGray = false;
   _grayRefreshedOnce = true;
   _lastRefreshMs = millis();
-  // Use the post-clean First waveform (default VCOM_DC) for the initial wake
-  // page rather than Normal's lowered VCOM_DC.
   _textPolicy.reset();
-  _textPolicy.gcDone();
-  _textAa.seedVisible(fb);
+  _textAa.invalidate();
   return true;
 }
 
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
+  _needOtpPrime = false;
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -773,12 +773,19 @@ void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode 
     if (fallback != RefreshMode::Fast || _needFullClear) {
       // Stock runs a full refresh asked for inside the reader as the clean
       // text pass, which needs the shown page; otherwise it is an OTP GC.
-      if (!_needFullClear && _textAa.onPanel()) {
+      if (!_needFullClear && !_needOtpPrime && _textAa.onPanel()) {
         _textPolicy.requestClean();
       } else {
         display(bus, fb, nullptr, fallback, false);
         _textPolicy.gcDone();
       }
+    } else if (_needOtpPrime) {
+      // Cold controller after restoreVisibleFrame(): run one non-flashing
+      // differential OTP DU (REG=0) to erase the sleep moon and latch OTP
+      // drive voltages/PLL before external-LUT text AA runs.
+      display(bus, fb, nullptr, RefreshMode::Fast, false);
+      _textPolicy.gcDone();
+      _textAa.seedVisible(fb);
     }
     _absoluteInput = false;
     _textAa.begin(fb);
