@@ -2252,14 +2252,23 @@ static void testUcRestoreVisibleFrame() {
   homeFrame[2] = 0x00;   // unchanged black text
   bus.clear();
   assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
-  assert(d._oldPlaneValid && !d._needFullClear && !d._textAaRestoreOwed && d._textAa.onPanel());
+  assert(d._oldPlaneValid && !d._needFullClear && !d._textAaRestoreOwed && d._textAa.onPanel() && d._isScreenOn);
   unsigned dtm1 = 0, dtm2 = 0, refreshes = 0;
-  for (const auto& w : bus.writes) {
-    dtm1 += w.command == 0x10;
+  int ponIdx = -1, ccsetIdx = -1, tssetIdx = -1, dtm1Idx = -1;
+  for (size_t i = 0; i < bus.writes.size(); ++i) {
+    const auto& w = bus.writes[i];
+    if (w.command == 0x04 && ponIdx < 0) ponIdx = static_cast<int>(i);
+    if (w.command == 0xe0 && ccsetIdx < 0) ccsetIdx = static_cast<int>(i);
+    if (w.command == 0xe5 && tssetIdx < 0) tssetIdx = static_cast<int>(i);
+    if (w.command == 0x10) {
+      if (dtm1Idx < 0) dtm1Idx = static_cast<int>(i);
+      ++dtm1;
+    }
     dtm2 += w.command == 0x13;
     refreshes += w.command == 0x12;
   }
   assert(dtm1 == 1 && dtm2 == 1 && refreshes == 0);
+  assert(ponIdx >= 0 && ccsetIdx > ponIdx && tssetIdx > ponIdx && dtm1Idx > ponIdx);
 
   // Waking into Home stays a differential Fast partial (PTIN 0x91) without full clear.
   bus.clear();
@@ -2273,7 +2282,8 @@ static void testUcRestoreVisibleFrame() {
   assert(sawPartial && sawRefresh);
 
   // Waking into the Reader skips the initial OTP clean and runs a single text AA pass
-  // that holds unchanged ink/paper while driving the erased sleep-moon bits to white.
+  // with default VCOM_DC (First waveform) that holds unchanged ink/paper while driving
+  // the erased sleep-moon bits to white.
   d.begin(bus);
   assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
   bus.clear();
@@ -2284,7 +2294,7 @@ static void testUcRestoreVisibleFrame() {
   d.displayGray(bus, homeFrame.data(), false, nullptr, false);
   refreshes = 0;
   for (const auto& w : bus.writes) refreshes += w.command == 0x12;
-  assert(refreshes == 1);
+  assert(refreshes == 1 && lastRegister(bus, 0x82) == 0x14);
   // Byte 0: high nibble was black (0) -> now white (1) => drive white (hi=1, lo=1);
   //         low nibble stayed white (1 -> 1) => hold (hi=1, lo=0).
   assert(d._textAa.high()[0] == 0xff && d._textAa.low()[0] == 0xf0);
@@ -2292,6 +2302,26 @@ static void testUcRestoreVisibleFrame() {
   assert(d._textAa.high()[1] == 0x00 && d._textAa.low()[1] == 0x00);
   // Byte 2: stayed black (0 -> 0) => hold (hi=1, lo=0).
   assert(d._textAa.high()[2] == 0xff && d._textAa.low()[2] == 0x00);
+
+  // After idle POF, the next one-pass text page must power on BEFORE PSR/LUTs/CDI
+  // so PON MTP reload cannot revert REG=1 to OTP mode.
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  d.controllerIdle(bus);
+  assert(!d._isScreenOn);
+  bus.clear();
+  d.beginGrayscale(bus, sleepFrame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, sleepFrame.data(), false, nullptr, false);
+  int textPon = -1, textPsr = -1, textLut = -1, textCdi = -1;
+  for (size_t i = 0; i < bus.writes.size(); ++i) {
+    const auto& w = bus.writes[i];
+    if (w.command == 0x04 && textPon < 0) textPon = static_cast<int>(i);
+    if (w.command == 0x00 && textPsr < 0) textPsr = static_cast<int>(i);
+    if (w.command == 0x20 && textLut < 0) textLut = static_cast<int>(i);
+    if (w.command == 0x50 && textCdi < 0) textCdi = static_cast<int>(i);
+  }
+  assert(textPon >= 0 && textPsr > textPon && textLut > textPon && textCdi > textPon);
   free(d._grayBase);
 }
 
@@ -2299,20 +2329,37 @@ static void testSsd1677RestoreVisibleFrame() {
   Ssd1677Driver d;
   EpdBus bus;
   d.begin(bus);
-  Bytes sleepFrame(48000, 0xff), homeFrame(48000, 0xff);
+  Bytes sleepFrame(48000, 0xff), homeFrame(48000, 0xff), lsb(48000, 0), msb(48000, 0);
   sleepFrame[0] = 0x0f;
   homeFrame[1] = 0x00;
   bus.clear();
   assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
-  assert(!d._needsInitialFull && d._idlePoweredOff && d._textAa.onPanel());
+  assert(!d._needsInitialFull && !d._idlePoweredOff && d._isScreenOn && d._textAa.onPanel());
+  assert(lastRegister(bus, 0x22) == 0xf8);
 
-  // Waking into Home runs a Fast update (not promoted to Half even though !_isScreenOn).
+  // Waking into Home runs a Fast update without an initial Half clean.
   bus.clear();
   d.setReaderRefresh(false);
   d.display(bus, homeFrame.data(), nullptr, RefreshMode::Fast, false);
   assert(!d._idlePoweredOff && d._isScreenOn);
   const uint8_t ctrl2 = lastRegister(bus, 0x22);
-  assert((ctrl2 & 0x1c) == 0x1c && (ctrl2 & 0x20) == 0);
+  assert((ctrl2 & 0x08) != 0 && ctrl2 != 0xd7 && ctrl2 != 0xf7);
+
+  // Waking into Reader runs one-pass text AA that drives the erased moon white
+  // and fires the one-shot refresh idle hook during the waveform.
+  d.begin(bus);
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  bus.clear();
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, homeFrame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  unsigned idleRuns = 0;
+  d.setRefreshIdleHook([](void* ctx) { ++*static_cast<unsigned*>(ctx); }, &idleRuns);
+  d.displayGray(bus, homeFrame.data(), false, nullptr, false);
+  assert(idleRuns == 1);
+  assert(lastRegister(bus, 0x22) == 0xcc);
+  assert(lastPlane(bus, 0x24)[0] == 0xff && lastPlane(bus, 0x26)[0] == 0xf0);
   free(d._turnPrev);
 }
 
@@ -2323,6 +2370,9 @@ static void testSsd1677IdlePowerOff() {
   Bytes frame(48000, 0xff);
   frame[0] = 0x55;
   d.display(bus, frame.data(), nullptr, RefreshMode::Full, false);
+  // 0xF7 Full powers down on X4/X4 Pro/X4 Classic; a subsequent Fast (0xFC) leaves rails on.
+  frame[0] = 0xaa;
+  d.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
   assert(d._isScreenOn && d.isControllerActive());
 
   // Just before 2000 ms: still awake.
@@ -2342,7 +2392,7 @@ static void testSsd1677IdlePowerOff() {
   d.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
   assert(d._isScreenOn && !d._idlePoweredOff);
   const uint8_t ctrl2 = lastRegister(bus, 0x22);
-  assert((ctrl2 & 0x1c) == 0x1c && (ctrl2 & 0x20) == 0);
+  assert((ctrl2 & 0x08) != 0 && ctrl2 != 0xd7 && ctrl2 != 0xf7);
   free(d._turnPrev);
 }
 

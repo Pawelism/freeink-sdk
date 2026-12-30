@@ -1230,6 +1230,16 @@ bool Ssd1677Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
   _needsGrayClear = false;
   _textAaRestoreOwed = false;
   _ramHoldsTurn = false;
+  // Prime clock/analog, internal temperature, and OTP Mode-2 registers (EOPT,
+  // display option, trims) without driving the panel (~4 ms) so a wake text-AA
+  // 0xCC activation does not run against cold post-reset defaults.
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+  bus.data(_isScreenOn ? 0xB8 : 0xF8);
+  bus.cmd(CMD_MASTER_ACTIVATION);
+  bus.waitBusy(" ssd1677 restore otp");
+  _isScreenOn = true;
+  _idlePoweredOff = false;
+  _lastRefreshMs = millis();
   setRamArea(bus, 0, 0, _w, _h);
   writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
   writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
@@ -1237,8 +1247,8 @@ bool Ssd1677Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
   rememberFrame(fb);
 #endif
   _needsInitialFull = false;
-  _idlePoweredOff = !_isScreenOn;
   _textPolicy.reset();
+  _textPolicy.gcDone();
   _textAa.seedVisible(fb);
   return true;
 }
@@ -1418,6 +1428,13 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     // planes are already in controller RAM; a failed refresh discards it.
     _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
     if (_stockTextPages && !window) _textPolicy.shown(page);
+    if (_idleHook && !window) {
+      const auto hook = _idleHook;
+      void* const ctx = _idleHookCtx;
+      _idleHook = nullptr;
+      _idleHookCtx = nullptr;
+      hook(ctx);
+    }
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     _isScreenOn = true;
@@ -1671,7 +1688,7 @@ void Ssd1677Driver::deepSleep(EpdBus& bus) {
 
 bool Ssd1677Driver::needsControllerIdle() const {
   constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
-  if (!_isScreenOn || _cfg.piccoWaveforms || _cfg.fullSeqOverride != 0) return false;
+  if (!_isScreenOn || _cfg.piccoWaveforms || (_cfg.fastSeqOverride & 0x03) != 0) return false;
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return false;
   return !_textAa.active() && !_pendingPowerOff && !_pendingFrameSync &&
          millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;

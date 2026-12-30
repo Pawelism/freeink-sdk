@@ -131,6 +131,10 @@ class Ssd1677Driver : public PanelDriver {
   }
   void setBackgroundHint(bool dark) override { _darkBackground = dark; }
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override {
+    _idleHook = hook;
+    _idleHookCtx = ctx;
+  }
   bool grayscaleWhileInverted() const override;
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
 
@@ -225,6 +229,8 @@ class Ssd1677Driver : public PanelDriver {
   bool _isScreenOn = false;
   bool _idlePoweredOff = false;
   unsigned long _lastRefreshMs = 0;
+  void (*_idleHook)(void* ctx) = nullptr;
+  void* _idleHookCtx = nullptr;
   bool _inGrayscaleMode = false;
   bool _customLutActive = false;
   // Async 0xFC updates cannot issue the separate power-off activation until the
