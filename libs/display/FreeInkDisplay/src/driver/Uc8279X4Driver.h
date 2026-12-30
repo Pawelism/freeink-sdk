@@ -76,6 +76,7 @@ class Uc8279X4Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   bool needsControllerIdle() const override;
+  bool isControllerActive() const override { return _isScreenOn || _pendingRefresh || _pendingText; }
   void controllerIdle(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;

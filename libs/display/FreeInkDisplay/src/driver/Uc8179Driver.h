@@ -71,6 +71,7 @@ class Uc8179Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   bool needsControllerIdle() const override;
+  bool isControllerActive() const override { return _isScreenOn || _pendingRefresh || _pendingText; }
   void controllerIdle(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   // Measured on an X4 Pro with a gray chart through the sleep image path: dark

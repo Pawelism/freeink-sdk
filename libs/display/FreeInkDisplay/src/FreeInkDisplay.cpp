@@ -1397,6 +1397,11 @@ bool FreeInkDisplay::needsControllerIdle() const {
   return _driver->needsControllerIdle();
 }
 
+bool FreeInkDisplay::isControllerActive() const {
+  if (!_driver) return false;
+  return _refreshPending || (!_driver->usesExternalBus() && _bus.isBusy()) || _driver->isControllerActive();
+}
+
 void FreeInkDisplay::controllerIdle() {
   if (!_driver) return;
   DisplayPmLock pmLock;
