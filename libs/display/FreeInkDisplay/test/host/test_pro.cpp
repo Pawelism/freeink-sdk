@@ -2239,6 +2239,83 @@ static void testUcIdlePowerOff() {
   free(fd._grayBase);
 }
 
+template <typename Driver>
+static void testUcRestoreVisibleFrame() {
+  Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes sleepFrame(48000, 0xff), homeFrame(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  sleepFrame[0] = 0x0f;  // black sleep moon in high nibble
+  sleepFrame[2] = 0x00;  // unchanged black text
+  homeFrame[0] = 0xff;   // moon erased
+  homeFrame[1] = 0x00;   // new black pixels
+  homeFrame[2] = 0x00;   // unchanged black text
+  bus.clear();
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  assert(d._oldPlaneValid && !d._needFullClear && !d._textAaRestoreOwed && d._textAa.onPanel());
+  unsigned dtm1 = 0, dtm2 = 0, refreshes = 0;
+  for (const auto& w : bus.writes) {
+    dtm1 += w.command == 0x10;
+    dtm2 += w.command == 0x13;
+    refreshes += w.command == 0x12;
+  }
+  assert(dtm1 == 1 && dtm2 == 1 && refreshes == 0);
+
+  // Waking into Home stays a differential Fast partial (PTIN 0x91) without full clear.
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, homeFrame.data(), nullptr, RefreshMode::Fast, false);
+  bool sawPartial = false, sawRefresh = false;
+  for (const auto& w : bus.writes) {
+    if (w.command == 0x91) sawPartial = true;
+    if (w.command == 0x12) sawRefresh = true;
+  }
+  assert(sawPartial && sawRefresh);
+
+  // Waking into the Reader skips the initial OTP clean and runs a single text AA pass
+  // that holds unchanged ink/paper while driving the erased sleep-moon bits to white.
+  d.begin(bus);
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  bus.clear();
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, homeFrame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, homeFrame.data(), false, nullptr, false);
+  refreshes = 0;
+  for (const auto& w : bus.writes) refreshes += w.command == 0x12;
+  assert(refreshes == 1);
+  // Byte 0: high nibble was black (0) -> now white (1) => drive white (hi=1, lo=1);
+  //         low nibble stayed white (1 -> 1) => hold (hi=1, lo=0).
+  assert(d._textAa.high()[0] == 0xff && d._textAa.low()[0] == 0xf0);
+  // Byte 1: was white (1) -> now black (0) => drive black (hi=0, lo=0).
+  assert(d._textAa.high()[1] == 0x00 && d._textAa.low()[1] == 0x00);
+  // Byte 2: stayed black (0 -> 0) => hold (hi=1, lo=0).
+  assert(d._textAa.high()[2] == 0xff && d._textAa.low()[2] == 0x00);
+  free(d._grayBase);
+}
+
+static void testSsd1677RestoreVisibleFrame() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes sleepFrame(48000, 0xff), homeFrame(48000, 0xff);
+  sleepFrame[0] = 0x0f;
+  homeFrame[1] = 0x00;
+  bus.clear();
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  assert(!d._needsInitialFull && d._idlePoweredOff && d._textAa.onPanel());
+
+  // Waking into Home runs a Fast update (not promoted to Half even though !_isScreenOn).
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, homeFrame.data(), nullptr, RefreshMode::Fast, false);
+  assert(!d._idlePoweredOff && d._isScreenOn);
+  const uint8_t ctrl2 = lastRegister(bus, 0x22);
+  assert((ctrl2 & 0x1c) == 0x1c && (ctrl2 & 0x20) == 0);
+  free(d._turnPrev);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
     testWs397();
@@ -2304,6 +2381,9 @@ int main(int argc, char** argv) {
     testX4VcomHistory<Uc8279X4Driver>();
     testUcIdlePowerOff<Uc8179Driver>();
     testUcIdlePowerOff<Uc8279X4Driver>();
+    testUcRestoreVisibleFrame<Uc8179Driver>();
+    testUcRestoreVisibleFrame<Uc8279X4Driver>();
+    testSsd1677RestoreVisibleFrame();
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();

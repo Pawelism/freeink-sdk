@@ -360,7 +360,7 @@ void Uc8279X4Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
-  if (mode == RefreshMode::Fast && (_textAa.onPanel() || _textAaRestoreOwed) && !_readerRefresh)
+  if (mode == RefreshMode::Fast && ((_textAa.onPanel() && _redriveAfterGray) || _textAaRestoreOwed) && !_readerRefresh)
     mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   // Right after a gray overlay, a Fast paint goes through stock's non-flashing
@@ -514,7 +514,7 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
-  if (mode == RefreshMode::Fast && (_textAa.onPanel() || _textAaRestoreOwed) && !_readerRefresh)
+  if (mode == RefreshMode::Fast && ((_textAa.onPanel() && _redriveAfterGray) || _textAaRestoreOwed) && !_readerRefresh)
     mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
@@ -690,6 +690,27 @@ void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
 }
 
 void Uc8279X4Driver::skipInitialResync() { _needFullClear = false; }
+
+bool Uc8279X4Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+  if (!fb) return false;
+  finishTextPage(bus);
+  _pendingRefresh = false;
+  _grayImagePass = false;
+  _absoluteInput = false;
+  _directGrayPass = false;
+  _grayBaseValid = false;
+  _absoluteGrayPlanes = false;
+  _textAaRestoreOwed = false;
+  streamPlane(bus, CMD_DTM1, fb);
+  streamPlane(bus, CMD_DTM2, fb);
+  _oldPlaneValid = true;
+  _needFullClear = false;
+  _redriveAfterGray = false;
+  _grayRefreshedOnce = true;
+  _textPolicy.reset();
+  _textAa.seedVisible(fb);
+  return true;
+}
 
 // Measured on an X4 Classic with a gray chart through the sleep image path:
 // dark and light gray at about 0.17 and 0.49 of the way from black to white.

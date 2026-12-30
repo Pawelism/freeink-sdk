@@ -626,6 +626,30 @@ void Uc8179Driver::requestResync(uint8_t settlePasses) {
 
 void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 
+bool Uc8179Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+  if (!fb) return false;
+  finishTextPage(bus);
+  _pendingRefresh = false;
+  _pendingGrayBase = false;
+  _pendingGrayPre = false;
+  _absoluteInput = false;
+  _directGrayPass = false;
+  _directGrayPlanes = 0;
+  _grayBaseValid = false;
+  _absoluteGrayPlanes = false;
+  _textAaRestoreOwed = false;
+  streamPlane(bus, CMD_DTM1, fb);
+  streamPlane(bus, CMD_DTM2, fb);
+  _oldPlaneValid = true;
+  _bwPlanesSynced = true;
+  _needFullClear = false;
+  _redriveAfterGray = false;
+  _grayRefreshedOnce = true;
+  _textPolicy.reset();
+  _textAa.seedVisible(fb);
+  return true;
+}
+
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
