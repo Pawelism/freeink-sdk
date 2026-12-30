@@ -2329,7 +2329,7 @@ constexpr BoardProfile XTEINK_X4_CLASSIC = {
     // from NVS screenType. GPIO1 supplies the panel/peripheral rail.
     // {SCLK, MOSI, CS, DC, RST, BUSY, powerEnable}
     {12, 11, 13, 14, 10, 18, PIN_UNASSIGNED},
-    XTEINK_DISPLAY_SPI_HZ,  // displaySpiHz: 16 MHz
+    20000000,  // displaySpiHz: local 20 MHz (panel write spec; stock is 16 MHz)
     // SD SPI view retained only for consistency; the card mounts via the native SDMMC
     // block device (sdmmc field below). GPIO6 is its active-low enable; the stock mount
     // pulses HIGH->LOW and leaves it LOW while the card is in use.
