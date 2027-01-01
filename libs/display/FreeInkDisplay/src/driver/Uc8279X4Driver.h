@@ -76,8 +76,10 @@ class Uc8279X4Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   bool needsControllerIdle() const override;
-  bool isControllerActive() const override { return _isScreenOn || _pendingRefresh || _pendingText; }
+  bool isControllerActive() const override { return _isScreenOn || _powerSettling || _pendingRefresh || _pendingText; }
+  uint32_t controllerIdleRemainingMs() const override;
   void controllerIdle(EpdBus& bus) override;
+  void preparePowerOn(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
 
@@ -160,6 +162,7 @@ class Uc8279X4Driver : public PanelDriver {
   void streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lhs, const uint8_t* rhs, bool invert = false);
   // PON if the panel is off, then the default VCOM_DC if it was overridden,
   // unless this refresh brings its own (keepVcom).
+  void settlePowerOn(EpdBus& bus, const char* tag);
   void powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom = false);
   // Stock's non-flashing previous->current AA base transition (FUN_4214d4ac /
   // FUN_4214d3a0). DTM1 holds the previous page's B/W base, DTM2 the new one;
@@ -177,6 +180,8 @@ class Uc8279X4Driver : public PanelDriver {
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
+  bool _powerSettling = false;
+  unsigned long _powerCommandMs = 0;
   unsigned long _lastRefreshMs = 0;
   bool _needFullClear = true;
   bool _oldPlaneValid = false;

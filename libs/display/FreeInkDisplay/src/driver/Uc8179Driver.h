@@ -71,8 +71,10 @@ class Uc8179Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   bool needsControllerIdle() const override;
-  bool isControllerActive() const override { return _isScreenOn || _pendingRefresh || _pendingText; }
+  bool isControllerActive() const override { return _isScreenOn || _powerSettling || _pendingRefresh || _pendingText; }
+  uint32_t controllerIdleRemainingMs() const override;
   void controllerIdle(EpdBus& bus) override;
+  void preparePowerOn(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   // Measured on an X4 Pro with a gray chart through the sleep image path: dark
   // and light gray at 0.24 and 0.70 of the way from black to white.
@@ -136,6 +138,7 @@ class Uc8179Driver : public PanelDriver {
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
   // PON if the panel is off, then the default VCOM_DC if it was overridden.
+  void settlePowerOn(EpdBus& bus, const char* tag);
   void powerOn(EpdBus& bus, const char* tag, bool keepVcom = false);
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
@@ -192,6 +195,8 @@ class Uc8179Driver : public PanelDriver {
   uint8_t _directGrayPlanes = 0;
 
   bool _isScreenOn = false;
+  bool _powerSettling = false;
+  unsigned long _powerCommandMs = 0;
   unsigned long _lastRefreshMs = 0;
   // Force the first refresh after begin() to a full flash, so a partial update
   // never runs against an unknown on-screen state (e.g. a retained boot image).

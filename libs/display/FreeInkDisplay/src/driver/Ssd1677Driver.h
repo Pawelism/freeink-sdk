@@ -106,8 +106,10 @@ class Ssd1677Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   bool needsControllerIdle() const override;
-  bool isControllerActive() const override { return _isScreenOn || _pendingPowerOff || _pendingFrameSync; }
+  bool isControllerActive() const override { return _isScreenOn || _powerSettling || _pendingPowerOff || _pendingFrameSync; }
+  uint32_t controllerIdleRemainingMs() const override;
   void controllerIdle(EpdBus& bus) override;
+  void preparePowerOn(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
   void powerOffBetweenFrames(EpdBus& bus) override;
 
@@ -208,6 +210,7 @@ class Ssd1677Driver : public PanelDriver {
   // async: fire MASTER_ACTIVATION and return without waiting on BUSY.
   void refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async = false, bool grayRecovery = false);
   // Blocking CLOCK_ON|ANALOG_ON activation; no-op when already powered.
+  void settlePowerOn(EpdBus& bus);
   void powerOn(EpdBus& bus);
   // Documented SSD1677 analog/oscillator shutdown. Used after a 0xFC update
   // when turnOff was requested and by deepSleep().
@@ -228,6 +231,8 @@ class Ssd1677Driver : public PanelDriver {
 
   bool _isScreenOn = false;
   bool _idlePoweredOff = false;
+  bool _powerSettling = false;
+  unsigned long _powerCommandMs = 0;
   unsigned long _lastRefreshMs = 0;
   void (*_idleHook)(void* ctx) = nullptr;
   void* _idleHookCtx = nullptr;

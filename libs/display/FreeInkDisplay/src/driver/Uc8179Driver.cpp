@@ -217,6 +217,8 @@ void Uc8179Driver::initController(EpdBus& bus) {
   }
 
   _isScreenOn = false;
+  _powerSettling = false;
+  _powerCommandMs = 0;
   _vcomDefault = false;
   _lastRefreshMs = 0;
   _needOtpPrime = false;
@@ -229,6 +231,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
 
 void Uc8179Driver::configureDirectGrayscale(EpdBus& bus) {
   if (_directGrayConfigured) return;
+  settlePowerOn(bus, " 8179_PON");
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179_direct_setup_POF");
@@ -259,6 +262,7 @@ void Uc8179Driver::configureDirectGrayscale(EpdBus& bus) {
 
 void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
   if (!_directGrayConfigured) return;
+  settlePowerOn(bus, " 8179_PON");
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179_direct_exit_POF");
@@ -272,7 +276,27 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
   _redriveAfterGray = false;
 }
 
+void Uc8179Driver::preparePowerOn(EpdBus& bus) {
+  if (_isScreenOn || _powerSettling || _pendingRefresh || _pendingText || _directGrayPass || _textAa.active()) return;
+  if (bus.isBusy()) return;
+  bus.cmd(CMD_POWER_ON);
+  _isScreenOn = true;
+  _powerSettling = true;
+  _vcomDefault = false;
+  _powerCommandMs = _lastRefreshMs = millis();
+}
+
+void Uc8179Driver::settlePowerOn(EpdBus& bus, const char* tag) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  if (millis() - _powerCommandMs < 5 || bus.isBusy()) {
+    bus.waitBusy(tag);
+  }
+  _lastRefreshMs = millis();
+}
+
 void Uc8179Driver::powerOn(EpdBus& bus, const char* tag, bool keepVcom) {
+  settlePowerOn(bus, tag);
   if (!_isScreenOn) {
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(tag);
@@ -316,6 +340,7 @@ void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
   if (!needOldPlane || _needFullClear) return;
   // Only DTM1 is read: every refresh path rewrites DTM2 before activation.
   // Ink is the complement of the shown page.
+  settlePowerOn(bus, " 8179_PON");
   bus.waitBusy(" 8179 text restore");
   streamPlane(bus, CMD_DTM1, _textAa.ink(), /*invert=*/true);
   _oldPlaneValid = true;
@@ -353,6 +378,7 @@ bool Uc8179Driver::transitionGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb) 
     _grayBaseValid = true;
   }
 
+  settlePowerOn(bus, " 8179_PON");
   bus.waitBusy(" 8179_gray_base_ready");
   // DTM1 retains the preceding page's clean B/W base; DTM2 receives the new
   // base. XTF_PRE_BW_MID drives that real transition without the OTP GC flash.
@@ -520,6 +546,7 @@ bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, boo
   const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
 
   // NEW plane (0x13) = new frame.
+  settlePowerOn(bus, " 8179_PON");
   streamPlane(bus, CMD_DTM2, fb);
   if (!fast) bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
   // A completed ordinary refresh supersedes any pending post-AA transition.
@@ -672,6 +699,7 @@ void Uc8179Driver::deepSleep(EpdBus& bus) {
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
   _lastRefreshMs = 0;
+  settlePowerOn(bus, " 8179_PON");
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179 power-down");
@@ -688,13 +716,25 @@ bool Uc8179Driver::needsControllerIdle() const {
          !_absoluteGrayPlanes && !_absoluteInput && millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
 }
 
+uint32_t Uc8179Driver::controllerIdleRemainingMs() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  if (!_isScreenOn || _powerSettling || _pendingRefresh || _pendingText || _pendingGrayBase || _textAa.active() ||
+      _directGrayPass || _absoluteGrayPlanes || _absoluteInput)
+    return 0;
+  const unsigned long elapsed = millis() - _lastRefreshMs;
+  return elapsed >= IDLE_POWER_OFF_MS ? 0 : static_cast<uint32_t>(IDLE_POWER_OFF_MS - elapsed);
+}
+
 void Uc8179Driver::controllerIdle(EpdBus& bus) {
   if (!needsControllerIdle()) return;
   finishTextPage(bus);
+  settlePowerOn(bus, " 8179_PON");
   if (!_isScreenOn) return;
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" 8179_IDLE_POF");
   _isScreenOn = false;
+  _powerSettling = false;
+  _powerCommandMs = 0;
   _vcomDefault = false;
 }
 
@@ -824,6 +864,7 @@ void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode 
 void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
+  settlePowerOn(bus, " 8179_PON");
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
     streamPlane(bus, CMD_DTM1, lsb, false);
@@ -857,6 +898,7 @@ void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 void Uc8179Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
+  settlePowerOn(bus, " 8179_PON");
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
     streamPlane(bus, CMD_DTM2, msb, false);
@@ -920,10 +962,10 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     _needFullClear = true;
     return;
   }
-  bus.waitBusy("8179 text ready");
   // Power on before uploading PSR/LUTs/CDI so PON MTP reload cannot reset
   // REG=1 back to OTP mode (which treats white-clear code 11 as WW hold).
   powerOn(bus, "8179 text power", /*keepVcom=*/true);
+  bus.waitBusy("8179 text ready");
   streamPlane(bus, CMD_DTM1, _textAa.low());
   streamPlane(bus, CMD_DTM2, _textAa.high());
   _textAaRestoreOwed = false;
@@ -998,6 +1040,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
   // controller drops LUT/DTM/DRF writes while BUSY.
   if (_directGrayPass) {
     if (_directGrayPlanes != 3) return;
+    settlePowerOn(bus, " 8179_direct_PON");
     bus.waitBusy(" 8179_direct_ready");
     if (!_isScreenOn) {
       bus.cmd(CMD_POWER_ON);
@@ -1108,6 +1151,7 @@ void Uc8179Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     return;
   }
 
+  settlePowerOn(bus, " 8179_PON");
   bus.waitBusy(" 8179_gray_cleanup");
   _absoluteInput = false;
   _directGrayPass = false;

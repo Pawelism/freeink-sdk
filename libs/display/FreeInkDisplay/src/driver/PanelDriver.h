@@ -379,6 +379,10 @@ class PanelDriver {
   // (e.g. before controllerIdle() has parked the booster). Hosts that enter
   // CPU light sleep between page turns can stay awake until this clears.
   virtual bool isControllerActive() const { return false; }
+  // Milliseconds remaining until controllerIdle() should park panel rails, or 0
+  // when no idle countdown is active, a refresh/power-on is still busy, or idle
+  // power-off is already due.
+  virtual uint32_t controllerIdleRemainingMs() const { return 0; }
   // Called by the single controller-work consumer only after both foreground
   // and maintenance queues are empty. Panels which keep their analog/clock
   // domains alive across adjacent waveforms can shut them down here.

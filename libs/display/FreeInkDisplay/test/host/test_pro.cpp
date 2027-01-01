@@ -2435,6 +2435,87 @@ static void testSsd1677IdlePowerOff() {
   free(d._turnPrev);
 }
 
+template <typename Driver>
+static void testUcPreparePowerOnAndIdleRemaining() {
+  Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes page(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  page[0] = 0x55;
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Half, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, page.data(), false, nullptr, false);
+  d.cleanupGrayscaleBuffers(bus, page.data());
+
+  // While powered and waiting for idle POF, remaining time tracks the 2000 ms cutoff.
+  fakeMillis = d._lastRefreshMs + 599UL;
+  assert(d.controllerIdleRemainingMs() == 1400UL);
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  assert(d.controllerIdleRemainingMs() == 0 && d.needsControllerIdle());
+  d.controllerIdle(bus);
+  assert(!d._isScreenOn && !d.isControllerActive() && d.controllerIdleRemainingMs() == 0);
+
+  // preparePowerOn sends PON without waiting and blocks early idle countdown while settling.
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(d._isScreenOn && d._powerSettling && d.isControllerActive() && d.controllerIdleRemainingMs() == 0);
+  assert(bus.writes.size() == 1 && bus.writes[0].command == 0x04 && bus.waits == 0);
+
+  // Next text-AA turn settles PON without sending a duplicate 0x04.
+  fakeMillis = d._powerCommandMs + 80UL;
+  bus.clear();
+  page[0] = 0xaa;
+  d.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, page.data(), false, nullptr, false);
+  assert(!d._powerSettling);
+  for (const auto& w : bus.writes) assert(w.command != 0x04);
+  d.cleanupGrayscaleBuffers(bus, page.data());
+
+  // An abandoned preparePowerOn still powers down after 2000 ms idle.
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  d.controllerIdle(bus);
+  bus.clear();
+  d.preparePowerOn(bus);
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  assert(d.needsControllerIdle());
+  d.controllerIdle(bus);
+  assert(!d._isScreenOn && !d._powerSettling && !d.isControllerActive());
+  free(d._grayBase);
+}
+
+static void testSsd1677PreparePowerOnAndIdleRemaining() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes page(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  page[0] = 0x55;
+  d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+  page[0] = 0xaa;
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  fakeMillis = d._lastRefreshMs + 599UL;
+  assert(d.controllerIdleRemainingMs() == 1400UL);
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  d.controllerIdle(bus);
+  assert(!d._isScreenOn && d.controllerIdleRemainingMs() == 0);
+
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(d._isScreenOn && d._powerSettling && d.isControllerActive() && d.controllerIdleRemainingMs() == 0);
+  assert(lastRegister(bus, 0x22) == 0xc0 && bus.waits == 0);
+
+  // Abandoned preparePowerOn still parks rails at 2000 ms.
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  assert(d.needsControllerIdle());
+  bus.clear();
+  d.controllerIdle(bus);
+  assert(!d._isScreenOn && !d._powerSettling && lastRegister(bus, 0x22) == 0x03);
+  free(d._turnPrev);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
     testWs397();
@@ -2508,6 +2589,9 @@ int main(int argc, char** argv) {
     BoardConfig::ACTIVE.displayControllerVariant = 0;
     testSsd1677RestoreVisibleFrame();
     testSsd1677IdlePowerOff();
+    testUcPreparePowerOnAndIdleRemaining<Uc8179Driver>();
+    testUcPreparePowerOnAndIdleRemaining<Uc8279X4Driver>();
+    testSsd1677PreparePowerOnAndIdleRemaining();
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();

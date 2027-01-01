@@ -313,6 +313,8 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
   bus.data(_cfg.gateScan);
 
   _isScreenOn = false;
+  _powerSettling = false;
+  _powerCommandMs = 0;
   _vcomDefault = false;
   _lastRefreshMs = 0;
   _needOtpPrime = false;
@@ -353,6 +355,7 @@ void Uc8279X4Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
   if (!needOldPlane || _needFullClear) return;
   // Only DTM1 is read: every refresh path rewrites DTM2 before activation.
   // Ink is the complement of the shown page.
+  settlePowerOn(bus, " 8279x4_PON");
   bus.waitBusy(" 8279x4 text restore");
   streamPlane(bus, CMD_DTM1, _textAa.ink(), /*invert=*/true);
   _oldPlaneValid = true;
@@ -497,7 +500,27 @@ void Uc8279X4Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* 
   }
 }
 
+void Uc8279X4Driver::preparePowerOn(EpdBus& bus) {
+  if (_isScreenOn || _powerSettling || _pendingRefresh || _pendingText || _directGrayPass || _textAa.active()) return;
+  if (bus.isBusy()) return;
+  bus.cmd(CMD_POWER_ON);
+  _isScreenOn = true;
+  _powerSettling = true;
+  _vcomDefault = false;
+  _powerCommandMs = _lastRefreshMs = millis();
+}
+
+void Uc8279X4Driver::settlePowerOn(EpdBus& bus, const char* tag) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  if (millis() - _powerCommandMs < 5 || bus.isBusy()) {
+    bus.waitBusy(tag);
+  }
+  _lastRefreshMs = millis();
+}
+
 void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom) {
+  settlePowerOn(bus, tag);
   if (!_isScreenOn) {  // vendor _powerOn(): no second PON while powered
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(tag);
@@ -540,6 +563,7 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // and they came out lighter in the grays of the next four-gray image.
   const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
 
+  settlePowerOn(bus, " 8279x4_PON");
   streamPlane(bus, CMD_DTM2, fb);
   // Seed the old plane white across the whole 600-gate scan. After a gray
   // overlay a Fast keeps DTM1 as displayGray left it: the page's B/W base.
@@ -740,6 +764,7 @@ void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _lastRefreshMs = 0;
+  settlePowerOn(bus, " 8279x4_PON");
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279x4 power-down");
@@ -756,13 +781,25 @@ bool Uc8279X4Driver::needsControllerIdle() const {
          !_absoluteInput && millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
 }
 
+uint32_t Uc8279X4Driver::controllerIdleRemainingMs() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  if (!_isScreenOn || _powerSettling || _pendingRefresh || _pendingText || _textAa.active() || _directGrayPass ||
+      _absoluteGrayPlanes || _absoluteInput)
+    return 0;
+  const unsigned long elapsed = millis() - _lastRefreshMs;
+  return elapsed >= IDLE_POWER_OFF_MS ? 0 : static_cast<uint32_t>(IDLE_POWER_OFF_MS - elapsed);
+}
+
 void Uc8279X4Driver::controllerIdle(EpdBus& bus) {
   if (!needsControllerIdle()) return;
   finishTextPage(bus);
+  settlePowerOn(bus, " 8279x4_PON");
   if (!_isScreenOn) return;
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" 8279x4_IDLE_POF");
   _isScreenOn = false;
+  _powerSettling = false;
+  _powerCommandMs = 0;
   _vcomDefault = false;
 }
 
@@ -831,6 +868,7 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
 void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
+  settlePowerOn(bus, " 8279x4_PON");
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
     streamPlane(bus, CMD_DTM1, lsb, true);
@@ -860,6 +898,7 @@ void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
+  settlePowerOn(bus, " 8279x4_PON");
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
     streamPlane(bus, CMD_DTM2, msb, true);
@@ -914,10 +953,10 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     _needFullClear = true;
     return;
   }
-  bus.waitBusy("8279 text ready");
   // Power on before uploading registers, LUTs, CDI, and RAM planes so PON MTP
   // reload cannot clobber them on wake or after idle POF.
   powerOnIfNeeded(bus, "8279 text power", /*keepVcom=*/true);
+  bus.waitBusy("8279 text ready");
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
   bus.data(psr1());
@@ -994,6 +1033,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   // Vendor AA sequence: PSR (REG=1) -> [planes already in RAM via
   // copyGrayscale*] -> 5x49 LUTs -> CDI (constant 0x97) -> PON -> PSR rewrite ->
   // DRF. No CCSET/TSSET writes on this path.
+  settlePowerOn(bus, " 8279x4_gray_PON");
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(psr);
   bus.data(psr1());
@@ -1105,6 +1145,7 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
+  settlePowerOn(bus, " 8279x4_PON");
   bus.waitBusy(" 8279x4_gray_base_ready");
   // DTM1 retains the previous page's clean B/W base; load the new base into DTM2.
   // The prebw settle waveform drives that transition without an OTP GC flash.
@@ -1201,6 +1242,7 @@ void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   // Re-seed the OLD plane (0x10) with the clean B/W frame the reader restored —
   // same rationale as the UC8179 sibling. (displayGray already restored the base
   // to both planes; this covers callers that reach cleanup by another route.)
+  settlePowerOn(bus, " 8279x4_PON");
   streamPlane(bus, CMD_DTM1, bw);
   _oldPlaneValid = true;
   // RAM restoration does not cancel a requested physical clean.
