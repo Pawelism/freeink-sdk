@@ -336,6 +336,7 @@ void Uc8179Driver::begin(EpdBus& bus) {
 void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
   if (!_textAaRestoreOwed) return;
   _textAaRestoreOwed = false;
+  finishTextPage(bus);
   // Full, Half, Direct and a pending full clear rewrite DTM1 themselves.
   if (!needOldPlane || _needFullClear) return;
   // Only DTM1 is read: every refresh path rewrites DTM2 before activation.
@@ -370,6 +371,7 @@ void Uc8179Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool 
 }
 
 bool Uc8179Driver::transitionGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb) {
+  finishTextPage(bus);
   _textAa.invalidate();
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
@@ -518,6 +520,7 @@ bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, boo
   // clean (Half) refresh, which clears the page's ghost from the new screen.
   if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
+  finishTextPage(bus);
   _textAa.invalidate();
   restoreBwConfiguration(bus);
   _absoluteInput = false;
@@ -690,6 +693,7 @@ bool Uc8179Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
 }
 
 void Uc8179Driver::deepSleep(EpdBus& bus) {
+  finishTextPage(bus);
   _textAa.invalidate();
   _textAaRestoreOwed = false;
   _needOtpPrime = false;
@@ -718,8 +722,8 @@ bool Uc8179Driver::needsControllerIdle() const {
 
 uint32_t Uc8179Driver::controllerIdleRemainingMs() const {
   constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
-  if (!_isScreenOn || _powerSettling || _pendingRefresh || _pendingText || _pendingGrayBase || _textAa.active() ||
-      _directGrayPass || _absoluteGrayPlanes || _absoluteInput)
+  if (!_isScreenOn || _powerSettling || _pendingRefresh || _pendingGrayBase || _textAa.active() || _directGrayPass ||
+      _absoluteGrayPlanes || _absoluteInput)
     return 0;
   const unsigned long elapsed = millis() - _lastRefreshMs;
   return elapsed >= IDLE_POWER_OFF_MS ? 0 : static_cast<uint32_t>(IDLE_POWER_OFF_MS - elapsed);
@@ -964,6 +968,7 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   }
   // Power on before uploading PSR/LUTs/CDI so PON MTP reload cannot reset
   // REG=1 back to OTP mode (which treats white-clear code 11 as WW hold).
+  finishTextPage(bus);
   powerOn(bus, "8179 text power", /*keepVcom=*/true);
   bus.waitBusy("8179 text ready");
   streamPlane(bus, CMD_DTM1, _textAa.low());

@@ -351,6 +351,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 void Uc8279X4Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
   if (!_textAaRestoreOwed) return;
   _textAaRestoreOwed = false;
+  finishTextPage(bus);
   // Full, Half, Direct and a pending full clear rewrite DTM1 themselves.
   if (!needOldPlane || _needFullClear) return;
   // Only DTM1 is read: every refresh path rewrites DTM2 before activation.
@@ -541,6 +542,7 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   if (mode == RefreshMode::Fast && ((_textAa.onPanel() && _redriveAfterGray) || _textAaRestoreOwed) && !_readerRefresh)
     mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
+  finishTextPage(bus);
   _textAa.invalidate();
   _grayImagePass = false;
   _absoluteInput = false;
@@ -757,6 +759,7 @@ void Uc8279X4Driver::imageGrayLevels(uint8_t levels[4]) const {
 }
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
+  finishTextPage(bus);
   _textAa.invalidate();
   _textAaRestoreOwed = false;
   _needOtpPrime = false;
@@ -783,7 +786,7 @@ bool Uc8279X4Driver::needsControllerIdle() const {
 
 uint32_t Uc8279X4Driver::controllerIdleRemainingMs() const {
   constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
-  if (!_isScreenOn || _powerSettling || _pendingRefresh || _pendingText || _textAa.active() || _directGrayPass ||
+  if (!_isScreenOn || _powerSettling || _pendingRefresh || _textAa.active() || _directGrayPass ||
       _absoluteGrayPlanes || _absoluteInput)
     return 0;
   const unsigned long elapsed = millis() - _lastRefreshMs;
@@ -955,6 +958,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   }
   // Power on before uploading registers, LUTs, CDI, and RAM planes so PON MTP
   // reload cannot clobber them on wake or after idle POF.
+  finishTextPage(bus);
   powerOnIfNeeded(bus, "8279 text power", /*keepVcom=*/true);
   bus.waitBusy("8279 text ready");
   bus.cmd(CMD_PANEL_SETTING);
@@ -1137,6 +1141,7 @@ void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
 
 void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff) {
   if (!fb) return;
+  finishTextPage(bus);
   _textAa.invalidate();
   // Snapshot the new B/W base for the AA fold that follows.
   _grayBaseValid = false;
